@@ -7,7 +7,8 @@
 #   ./install-ee-slot.sh /path/to/docmost
 #
 # What it adds: Word (DOCX) export, the public-space appearance settings, and
-# TRASH_RETENTION_DAYS. See README.md, "EE slot add-ons".
+# TRASH_RETENTION_DAYS. See README.md, "EE slot add-ons". build.sh runs this
+# for you; run it by hand only to prepare a tree yourself.
 set -euo pipefail
 
 TREE="${1:-}"
@@ -85,7 +86,7 @@ if [[ -f "$SLOT/$MARK" ]]; then
 fi
 cp -r "$SRC/." "$SLOT/"
 {
-  echo "Filled by install-ee-slot.sh from $(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  echo "Filled by install-ee-slot.sh from ${ADDONS_COMMIT:-$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo unknown)}"
   echo "Not Docmost EE code. Source: ee-slot/ in the add-on repository."
 } >"$SLOT/$MARK"
 

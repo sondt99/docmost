@@ -1,7 +1,107 @@
-# docmost-daily-tasks
+# note-addons
 
-Three additions to a self-hosted [Docmost](https://github.com/docmost/docmost)
-community edition server:
+The `note` branch of this fork is [Docmost](https://github.com/docmost/docmost)
+exactly as upstream ships it, plus this one folder. Nothing outside
+`note-addons/` is changed in git. The add-ons are applied when the image is
+built, to a temporary copy of the source, so merging a newer Docmost into this
+branch has nothing to conflict with.
+
+`main` is left as an untouched mirror of upstream's `main`; GitHub's **Sync
+fork** button keeps it current.
+
+## Build
+
+```bash
+note-addons/build.sh --name "My notes"
+note-addons/ee-slot-e2e/run.sh docmost-local:<version>-note-addons
+```
+
+`build.sh` exports the checked-out commit to a temporary folder, applies the
+add-ons there and runs `docker build` on it with upstream's own Dockerfile. The
+checkout itself is never modified, and only what is committed gets built.
+
+| Option | Effect |
+|---|---|
+| `--name "My notes"` | Product name shown in the interface. Without it the name stays "Docmost". |
+| `--tag repo:tag` | Image tag. Default `docmost-local:<version>-note-addons`. |
+| `--with-templates` | Also install the templates API and the daily task pages (below). |
+| `--keep` | Keep the prepared source tree and print where it is. |
+
+`BUILD_NETWORK` sets docker build's `--network`. It defaults to `host`, which
+also works on a machine where container forwarding is switched off; use
+`BUILD_NETWORK=default` for docker's usual build network.
+
+`ee-slot-e2e/run.sh` then starts the image against an empty, throwaway database
+with no network at all and checks the add-ons over the real HTTP API. It exits
+non-zero when something is off.
+
+Point your compose file at the image, add `pull_policy: never` so Compose does
+not look for it on a registry, and recreate the app container. Your data lives
+in the Postgres and storage volumes, so changing the app image leaves it
+untouched. Just never bring the stack down with `-v`.
+
+## Updating to a newer Docmost
+
+```bash
+git fetch upstream --tags      # upstream = https://github.com/docmost/docmost.git
+git checkout note
+git merge v0.99.0              # the release you want
+note-addons/build.sh --name "My notes"
+note-addons/ee-slot-e2e/run.sh docmost-local:0.99.0-note-addons
+```
+
+The merge brings in upstream's files and leaves `note-addons/` alone. If
+upstream has moved a line that an add-on relies on, `build.sh` stops before
+`docker build` and prints the line it was looking for, so nothing is built from
+a half-applied tree.
+
+A newer Docmost usually brings database migrations. They run when the app
+starts and the previous image will not start on a migrated database, so take a
+backup before switching the image.
+
+## What gets applied
+
+| Add-on | Applied by | When |
+|---|---|---|
+| Numbered lists keep counting after an interruption | `apply.sh --list-numbering-only` | always |
+| Word export, public-space colours, trash retention | `install-ee-slot.sh` | always |
+| Product name | `rebrand.py` | with `--name` |
+| Templates API, templates menu, daily task pages | `apply.sh` | with `--with-templates` |
+
+## EE slot add-ons
+
+`install-ee-slot.sh`, which `build.sh` always runs, adds three things without
+editing a single upstream file.
+
+A build from Docmost's public source has an empty folder at
+`apps/server/src/ee`: it is where the private enterprise submodule goes, and
+upstream already loads whatever module it finds there (`app.module.ts` requires
+`./ee/ee.module`, `LicenseCheckService` requires `./ee/licence/license.service`,
+each inside a `try`). `ee-slot/` in this folder is our own code for that
+folder. Because nothing upstream is patched, moving to a new Docmost version
+needs no change here.
+
+| What | How |
+|---|---|
+| Word (DOCX) export | `POST /api/docx-export`, the endpoint the export modal already calls. The conversion is upstream's open ProseMirror-to-DOCX serializer in `@docmost/editor-ext`; the controller does the same access checks as `pages/export`. Images stored in the space are embedded. Images linked from other sites are left out, never fetched. |
+| Public-space appearance | The settings screen, the server and the renderer are all AGPL code held back by one feature flag, `public-space:appearance`. The slot reports that flag. Public spaces themselves still need `BETA_PUBLIC_SPACES=true`. |
+| Trash retention | `TRASH_RETENTION_DAYS=14` in the app's environment. Upstream's daily cleanup already empties the trash after `workspaces.trash_retention_days` days (30 when unset); the slot writes that column when the app starts. Leave the variable out and the stored value stays. |
+
+The slot's licence service holds no key and checks none. It reports exactly two
+feature flags, `export:docx` and `public-space:appearance`, and the tier stays
+`free`. Both are features whose interface is AGPL code; nothing in Docmost's
+Enterprise-licensed client folder is switched on. That is also why trash
+retention is an environment variable rather than a flag: upstream's own setting
+for it lives on an enterprise screen, so the slot leaves that screen off and
+writes the number itself.
+
+Before copying anything the script checks the upstream lines it depends on and
+stops with the missing line if one has moved. It also refuses to write into an
+`ee` folder it did not fill, so it cannot overwrite the real enterprise code.
+
+## Templates and daily task pages
+
+Installed with `--with-templates`. Three additions:
 
 1. **A templates API.** Docmost ships the `templates` table, its repository and
    its front-end, but the controller and service that join them live in the
@@ -194,73 +294,21 @@ Details worth knowing:
   `spaces.settings` jsonb column, merged in rather than overwriting, so a later
   Docmost release carries it along untouched.
 
-## Install
-
-```bash
-git clone https://github.com/sondt99/docmost-daily-tasks.git
-git clone https://github.com/docmost/docmost.git
-git -C docmost checkout v0.97.0
-
-./docmost-daily-tasks/apply.sh ./docmost     # copies the files, registers the modules
-docker build -t docmost-local:0.97.0 ./docmost
-```
-
-`apply.sh` can be run again on the same checkout without duplicating anything,
-which is what you want after pulling a newer Docmost tag.
-
-Then point your compose file at the image you just built, add
-`pull_policy: never` so Compose does not look for it on a registry, and
-restart. Your data lives in the Postgres and storage volumes, so changing the
-app image leaves it untouched — just never bring the stack down with `-v`.
-
 ## Tests
 
-The date arithmetic, the carry-over rules and the decision of which requests
-get filled from a template are covered by unit tests:
+Unit tests sit next to the code they test and run inside a prepared tree, with
+the rest of the server's tests:
 
 ```bash
-cd docmost/apps/server && npx jest src/integrations/daily-task src/core/template
+note-addons/build.sh --keep --with-templates    # prints the prepared tree
+docker build --network=host --target builder -t docmost-builder <prepared tree>
+docker run --rm --network=none docmost-builder sh -c \
+  'cd /app/apps/server && npx jest src/ee src/integrations/daily-task src/core/template'
 ```
 
-## EE slot add-ons
-
-`install-ee-slot.sh` adds three things without editing a single upstream file.
-
-A build from Docmost's public source has an empty folder at
-`apps/server/src/ee`: it is where the private enterprise submodule goes, and
-upstream already loads whatever module it finds there (`app.module.ts` requires
-`./ee/ee.module`, `LicenseCheckService` requires `./ee/licence/license.service`,
-each inside a `try`). `ee-slot/` in this repository is our own code for that
-folder. Because nothing upstream is patched, moving to a new Docmost version is
-the same command again on the new checkout.
-
-```
-./install-ee-slot.sh /path/to/docmost
-```
-
-| What | How |
-|---|---|
-| Word (DOCX) export | `POST /api/docx-export`, the endpoint the export modal already calls. The conversion is upstream's open ProseMirror-to-DOCX serializer in `@docmost/editor-ext`; the controller does the same access checks as `pages/export`. Images stored in the space are embedded. Images linked from other sites are left out, never fetched. |
-| Public-space appearance | The settings screen, the server and the renderer are all AGPL code held back by one feature flag, `public-space:appearance`. The slot reports that flag. Public spaces themselves still need `BETA_PUBLIC_SPACES=true`. |
-| Trash retention | `TRASH_RETENTION_DAYS=14` in `.env`. Upstream's daily cleanup already empties the trash after `workspaces.trash_retention_days` days (30 when unset); the slot writes that column when the app starts. Leave the variable out and the stored value stays. |
-
-The slot's licence service holds no key and checks none. It reports exactly two
-feature flags, `export:docx` and `public-space:appearance`, and the tier stays
-`free`. Both are features whose interface is AGPL code; nothing in Docmost's
-Enterprise-licensed client folder is switched on. That is also why trash
-retention is an environment variable rather than a flag: upstream's own setting
-for it lives on an enterprise screen, so the slot leaves that screen off and
-writes the number itself.
-
-Before copying anything the script checks the upstream lines it depends on and
-stops with the missing line if one has moved. It also refuses to write into an
-`ee` folder it did not fill, so it cannot overwrite the real enterprise code.
-
-Tests for the slot run with the rest of the server tests once installed:
-
-```
-pnpm --filter ./apps/server exec jest src/ee
-```
+`src/ee` covers the EE slot add-ons. The other two paths cover the date
+arithmetic, the carry-over rules and the decision of which requests get filled
+from a template; they exist only in a tree built `--with-templates`.
 
 ## A note on the enterprise front-end
 
