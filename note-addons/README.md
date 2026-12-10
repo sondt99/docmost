@@ -222,6 +222,46 @@ get filled from a template are covered by unit tests:
 cd docmost/apps/server && npx jest src/integrations/daily-task src/core/template
 ```
 
+## EE slot add-ons
+
+`install-ee-slot.sh` adds three things without editing a single upstream file.
+
+A build from Docmost's public source has an empty folder at
+`apps/server/src/ee`: it is where the private enterprise submodule goes, and
+upstream already loads whatever module it finds there (`app.module.ts` requires
+`./ee/ee.module`, `LicenseCheckService` requires `./ee/licence/license.service`,
+each inside a `try`). `ee-slot/` in this repository is our own code for that
+folder. Because nothing upstream is patched, moving to a new Docmost version is
+the same command again on the new checkout.
+
+```
+./install-ee-slot.sh /path/to/docmost
+```
+
+| What | How |
+|---|---|
+| Word (DOCX) export | `POST /api/docx-export`, the endpoint the export modal already calls. The conversion is upstream's open ProseMirror-to-DOCX serializer in `@docmost/editor-ext`; the controller does the same access checks as `pages/export`. Images stored in the space are embedded. Images linked from other sites are left out, never fetched. |
+| Public-space appearance | The settings screen, the server and the renderer are all AGPL code held back by one feature flag, `public-space:appearance`. The slot reports that flag. Public spaces themselves still need `BETA_PUBLIC_SPACES=true`. |
+| Trash retention | `TRASH_RETENTION_DAYS=14` in `.env`. Upstream's daily cleanup already empties the trash after `workspaces.trash_retention_days` days (30 when unset); the slot writes that column when the app starts. Leave the variable out and the stored value stays. |
+
+The slot's licence service holds no key and checks none. It reports exactly two
+feature flags, `export:docx` and `public-space:appearance`, and the tier stays
+`free`. Both are features whose interface is AGPL code; nothing in Docmost's
+Enterprise-licensed client folder is switched on. That is also why trash
+retention is an environment variable rather than a flag: upstream's own setting
+for it lives on an enterprise screen, so the slot leaves that screen off and
+writes the number itself.
+
+Before copying anything the script checks the upstream lines it depends on and
+stops with the missing line if one has moved. It also refuses to write into an
+`ee` folder it did not fill, so it cannot overwrite the real enterprise code.
+
+Tests for the slot run with the rest of the server tests once installed:
+
+```
+pnpm --filter ./apps/server exec jest src/ee
+```
+
 ## A note on the enterprise front-end
 
 Docmost's community edition is AGPL-3.0 and so is this repository. But the
